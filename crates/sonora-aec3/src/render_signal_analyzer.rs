@@ -102,7 +102,7 @@ fn identify_strong_narrow_band_component(
 }
 
 /// Analyzes the properties of the render signal.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RenderSignalAnalyzer {
     strong_peak_freeze_duration: usize,
     narrow_band_counters: [usize; FFT_LENGTH_BY_2 - 1],

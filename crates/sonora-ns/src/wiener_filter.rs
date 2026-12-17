@@ -29,6 +29,14 @@ impl WienerFilter {
         }
     }
 
+    /// See `NoiseSuppressor::set_level` (vendored copy)
+    pub(crate) fn set_suppression_params(
+        &mut self,
+        suppression_params: &'static SuppressionParams,
+    ) {
+        self.suppression_params = suppression_params;
+    }
+
     /// Update the filter estimate from current signal and noise spectra.
     pub(crate) fn update(
         &mut self,

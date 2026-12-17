@@ -3,6 +3,7 @@
 //! Ported from `modules/audio_processing/aec3/fft_buffer.h/cc`.
 
 use crate::circular_buffer::RingIndex;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::fft_data::FftData;
 
 /// Circular buffer of per-channel `FftData` with read/write indices.
@@ -14,6 +15,8 @@ pub(crate) struct FftBuffer {
     /// `buffer[slot][channel]` — FFT data.
     pub buffer: Vec<Vec<FftData>>,
 }
+
+impl_clone_in_place!(FftBuffer { index, buffer });
 
 impl FftBuffer {
     pub(crate) fn new(size: usize, num_channels: usize) -> Self {

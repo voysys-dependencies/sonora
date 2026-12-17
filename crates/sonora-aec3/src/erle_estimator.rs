@@ -4,6 +4,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/erle_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::FFT_LENGTH_BY_2_PLUS_1;
 use crate::config::EchoCanceller3Config;
 use crate::fullband_erle_estimator::FullBandErleEstimator;
@@ -21,6 +22,14 @@ pub(crate) struct ErleEstimator {
     signal_dependent_erle_estimator: Option<SignalDependentErleEstimator>,
     blocks_since_reset: usize,
 }
+
+impl_clone_in_place!(ErleEstimator {
+    startup_phase_length_blocks,
+    fullband_erle_estimator,
+    subband_erle_estimator,
+    signal_dependent_erle_estimator,
+    blocks_since_reset
+});
 
 impl ErleEstimator {
     pub(crate) fn new(

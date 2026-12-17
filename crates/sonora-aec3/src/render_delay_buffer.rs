@@ -10,6 +10,7 @@ use crate::aec3_fft::Aec3Fft;
 use crate::alignment_mixer::AlignmentMixer;
 use crate::block::Block;
 use crate::block_buffer::BlockBuffer;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCK_SIZE, BLOCK_SIZE_MS, FFT_LENGTH_BY_2, get_down_sampled_buffer_size,
     get_render_delay_buffer_size, num_bands_for_rate,
@@ -58,6 +59,33 @@ pub(crate) struct RenderDelayBuffer {
     min_latency_blocks: usize,
     excess_render_detection_counter: usize,
 }
+
+impl_clone_in_place!(RenderDelayBuffer {
+    config,
+    render_linear_amplitude_gain,
+    sub_block_size,
+    blocks,
+    spectra,
+    ffts,
+    delay,
+    low_rate,
+    render_mixer,
+    render_decimator,
+    fft,
+    render_ds,
+    buffer_headroom,
+    render_activity,
+    last_call_was_render,
+    num_api_calls_in_a_row,
+    max_observed_jitter,
+    capture_call_counter,
+    render_call_counter,
+    render_activity_counter,
+    external_audio_buffer_delay,
+    external_audio_buffer_delay_verified_after_reset,
+    min_latency_blocks,
+    excess_render_detection_counter
+});
 
 impl RenderDelayBuffer {
     pub(crate) fn new(

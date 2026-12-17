@@ -2,6 +2,8 @@
 
 use std::arch::aarch64::*;
 
+use crate::{Biquad, fallback};
+
 /// NEON dot product: processes 4 floats at a time with vmlaq_f32.
 ///
 /// # Safety
@@ -504,6 +506,16 @@ unsafe fn horizontal_sum(v: float32x4_t) -> f32 {
         let sum = vpadd_f32(sum_pair, sum_pair);
         vget_lane_f32::<0>(sum)
     }
+}
+
+/// Vendored copy: [`fallback::biquad_cascade`] built for aarch64, where `mul_add` is
+/// one `fmadd`
+///
+/// # Safety
+/// Caller must ensure NEON is available (always true on aarch64).
+#[target_feature(enable = "neon")]
+pub(crate) unsafe fn biquad_cascade(sections: &mut [Biquad], y: &mut [f32]) {
+    fallback::biquad_cascade(sections, y);
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@
 //!
 //! Ported from `modules/audio_processing/gain_controller2.h/cc`.
 
+use std::array;
+
 use crate::audio_buffer::AudioBuffer;
 use crate::input_volume_controller::{InputVolumeController, InputVolumeControllerConfig};
 use sonora_agc2::adaptive_digital_gain_controller::{AdaptiveDigitalGainController, FrameInfo};
@@ -104,18 +106,38 @@ fn compute_audio_levels(audio: &AudioBuffer) -> AudioLevels {
     }
 }
 
-/// Copies channel data out of an AudioBuffer for use with `&mut [&mut [f32]]` APIs.
-fn extract_channels(audio: &AudioBuffer) -> Vec<Vec<f32>> {
-    (0..audio.num_channels())
-        .map(|ch| audio.channel(ch).to_vec())
-        .collect()
+/// Up to this many channels, [`with_channels`] and [`with_channels_mut`] put the channel
+/// slices together on the stack. With more they collect them in a `Vec`, which allocates.
+const MAX_CHANNELS_ON_STACK: usize = 8;
+
+/// Calls `f` with the channels of `audio`, as the AGC2 parts take them, without allocating
+/// (for up to [`MAX_CHANNELS_ON_STACK`] channels).
+///
+/// Vendored copy: upstream copied the channels out into new `Vec`s, and back, on every block.
+fn with_channels<R>(audio: &AudioBuffer, f: impl FnOnce(&[&[f32]]) -> R) -> R {
+    let num_channels = audio.num_channels();
+    let mut channels = audio.channels();
+    if num_channels <= MAX_CHANNELS_ON_STACK {
+        let slices: [&[f32]; MAX_CHANNELS_ON_STACK] =
+            array::from_fn(|_| channels.next().unwrap_or_default());
+        f(&slices[..num_channels])
+    } else {
+        let slices: Vec<&[f32]> = channels.collect();
+        f(&slices)
+    }
 }
 
-/// Writes channel data back into an AudioBuffer.
-fn write_back_channels(audio: &mut AudioBuffer, channel_data: &[Vec<f32>]) {
-    let num_frames = audio.num_frames();
-    for (ch, data) in channel_data.iter().enumerate() {
-        audio.channel_mut(ch)[..num_frames].copy_from_slice(&data[..num_frames]);
+/// [`with_channels`] for changing the channels in place
+fn with_channels_mut<R>(audio: &mut AudioBuffer, f: impl FnOnce(&mut [&mut [f32]]) -> R) -> R {
+    let num_channels = audio.num_channels();
+    let mut channels = audio.channels_mut();
+    if num_channels <= MAX_CHANNELS_ON_STACK {
+        let mut slices: [&mut [f32]; MAX_CHANNELS_ON_STACK] =
+            array::from_fn(|_| channels.next().unwrap_or_default());
+        f(&mut slices[..num_channels])
+    } else {
+        let mut slices: Vec<&mut [f32]> = channels.collect();
+        f(&mut slices)
     }
 }
 
@@ -259,13 +281,10 @@ impl GainController2 {
         let audio_levels = compute_audio_levels(audio);
 
         // Noise level estimation.
-        let noise_rms_dbfs = if let Some(ref mut nle) = self.noise_level_estimator {
-            let num_ch = audio.num_channels();
-            let channels: Vec<&[f32]> = (0..num_ch).map(|ch| audio.channel(ch)).collect();
-            Some(nle.analyze(&channels))
-        } else {
-            None
-        };
+        let noise_rms_dbfs = self
+            .noise_level_estimator
+            .as_mut()
+            .map(|nle| with_channels(audio, |channels| nle.analyze(channels)));
 
         // Speech level estimation.
         let speech_level = if let Some(ref mut sle) = self.speech_level_estimator {
@@ -307,31 +326,16 @@ impl GainController2 {
                 limiter_envelope_dbfs,
             };
 
-            // Build mutable channel slices for the adaptive controller.
-            let mut channel_data = extract_channels(audio);
-            let mut channel_slices: Vec<&mut [f32]> =
-                channel_data.iter_mut().map(|v| v.as_mut_slice()).collect();
-            adc.process(&info, &mut channel_slices);
-            write_back_channels(audio, &channel_data);
+            with_channels_mut(audio, |channels| adc.process(&info, channels));
         }
 
         // Fixed gain.
-        {
-            let mut channel_data = extract_channels(audio);
-            let mut channel_slices: Vec<&mut [f32]> =
-                channel_data.iter_mut().map(|v| v.as_mut_slice()).collect();
-            self.fixed_gain_applier.apply_gain(&mut channel_slices);
-            write_back_channels(audio, &channel_data);
-        }
+        with_channels_mut(audio, |channels| {
+            self.fixed_gain_applier.apply_gain(channels)
+        });
 
         // Limiter.
-        {
-            let mut channel_data = extract_channels(audio);
-            let mut channel_slices: Vec<&mut [f32]> =
-                channel_data.iter_mut().map(|v| v.as_mut_slice()).collect();
-            self.limiter.process(&mut channel_slices);
-            write_back_channels(audio, &channel_data);
-        }
+        with_channels_mut(audio, |channels| self.limiter.process(channels));
     }
 
     /// Validates the configuration.

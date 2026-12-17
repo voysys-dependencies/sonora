@@ -10,7 +10,10 @@
 use crate::audio_buffer::AudioBuffer;
 use crate::audio_converter::AudioConverter;
 use crate::capture_levels_adjuster::CaptureLevelsAdjuster;
-use crate::config::{Config, DownmixMethod, NoiseSuppressionLevel, RuntimeSetting};
+use crate::config::{
+    Config, DownmixMethod, GainController2 as GainController2Config, NoiseSuppressionLevel,
+    RuntimeSetting,
+};
 use crate::echo_canceller3::EchoCanceller3;
 use crate::gain_controller2::{
     Agc2AdaptiveDigitalConfig, Agc2Config, Agc2InputVolumeControllerConfig, FixedDigitalConfig,
@@ -34,6 +37,11 @@ const BAND_SPLIT_RATE: usize = 16000;
 
 /// Maximum number of frames to buffer in render queues.
 const MAX_NUM_FRAMES_TO_BUFFER: usize = 100;
+
+/// Runtime settings the capture queue holds without allocating (vendored copy). As the
+/// size of the runtime setting queue in C++ (`kRuntimeSettingQueueSize`); more settings
+/// between two capture calls still fit, but make the queue grow.
+const RUNTIME_SETTINGS_CAPACITY: usize = 100;
 
 /// Describes the four audio streams handled by the processing pipeline.
 #[derive(Debug, Clone)]
@@ -149,6 +157,11 @@ impl Default for FormatState {
 #[derive(Debug)]
 pub(crate) struct AudioProcessingImpl {
     config: Config,
+    /// Vendored copy: `config.gain_controller2` as the caller gave it, without the gain
+    /// that `RuntimeSetting::CaptureFixedPostGain` writes into `config`. `apply_config`
+    /// compares with this, so that a gain set at run time does not make every later
+    /// `apply_config` rebuild the gain controller and reset its limiter.
+    gain_controller2_as_configured: Option<GainController2Config>,
     submodule_states: SubmoduleStates,
     submodules: Submodules,
     formats: FormatState,
@@ -171,6 +184,7 @@ impl AudioProcessingImpl {
     /// Creates a new audio processing instance with the given configuration.
     pub(crate) fn with_config(config: Config) -> Self {
         let mut apm = Self {
+            gain_controller2_as_configured: config.gain_controller2.clone(),
             config,
             submodule_states: SubmoduleStates::new(),
             submodules: Submodules {
@@ -185,7 +199,8 @@ impl AudioProcessingImpl {
             capture: CaptureState::default(),
             capture_nonlocked: CaptureNonlocked::default(),
             render: RenderState::default(),
-            capture_runtime_settings: VecDeque::new(),
+            // Vendored copy: room reserved, so that a setter does not allocate
+            capture_runtime_settings: VecDeque::with_capacity(RUNTIME_SETTINGS_CAPACITY),
             render_runtime_settings: VecDeque::new(),
             red_render_queue: None,
             red_render_queue_buffer: Vec::new(),
@@ -221,14 +236,30 @@ impl AudioProcessingImpl {
         let aec_config_changed =
             self.config.echo_canceller.is_some() != config.echo_canceller.is_some();
 
-        let agc2_config_changed = self.config.gain_controller2 != config.gain_controller2;
+        // Vendored copy: unchanged if equal to the configuration as given (see
+        // `gain_controller2_as_configured`) or, as in 0.2.0, to the current one, which holds a
+        // gain set at run time.
+        let agc2_config_changed = self.gain_controller2_as_configured != config.gain_controller2
+            && self.config.gain_controller2 != config.gain_controller2;
+        // The gain the gain controller has now, also when set at run time
+        let gain_controller2_gain_db = self
+            .config
+            .gain_controller2
+            .as_ref()
+            .map(|gc2| gc2.fixed_digital.gain_db);
 
-        let ns_config_changed = {
+        // Vendored copy: a new level alone is taken by the noise suppressors there are
+        // (`NoiseSuppressor::set_level`) instead of making new ones, which allocated and
+        // made them learn the noise anew.
+        let (ns_config_changed, ns_level_changed) = {
             let old_enabled = self.config.noise_suppression.is_some();
             let new_enabled = config.noise_suppression.is_some();
             let old_level = self.config.noise_suppression.as_ref().map(|ns| ns.level);
             let new_level = config.noise_suppression.as_ref().map(|ns| ns.level);
-            old_enabled != new_enabled || old_level != new_level
+            (
+                old_enabled != new_enabled,
+                old_enabled == new_enabled && old_level != new_level,
+            )
         };
 
         let pre_amplifier_config_changed = {
@@ -253,6 +284,7 @@ impl AudioProcessingImpl {
                 != config.pipeline.capture_downmix_method;
 
         self.config = config;
+        self.gain_controller2_as_configured = self.config.gain_controller2.clone();
 
         if aec_config_changed {
             self.initialize_echo_controller();
@@ -260,6 +292,11 @@ impl AudioProcessingImpl {
 
         if ns_config_changed {
             self.initialize_noise_suppressor();
+        } else if ns_level_changed && let Some(ns_config) = &self.config.noise_suppression {
+            let level = map_ns_level(ns_config.level);
+            for ns in &mut self.submodules.noise_suppressors {
+                ns.set_level(level);
+            }
         }
 
         self.initialize_high_pass_filter(false);
@@ -268,6 +305,7 @@ impl AudioProcessingImpl {
             if !GainController2::validate(&self.agc2_config_from_api()) {
                 tracing::error!("Invalid GainController2 config; using default");
                 self.config.gain_controller2 = None;
+                self.gain_controller2_as_configured = None;
             }
             self.initialize_gain_controller2();
         }
@@ -281,6 +319,13 @@ impl AudioProcessingImpl {
         if reinitialization_needed {
             let api_format = self.formats.api_format.clone();
             self.initialize_locked_with_config(api_format);
+        } else if !agc2_config_changed
+            && let (Some(gc2), Some(gain_db)) =
+                (&mut self.config.gain_controller2, gain_controller2_gain_db)
+        {
+            // Vendored copy: the gain controller stays as it is, with a gain set at run
+            // time; the configuration says so, as the runtime setting left it.
+            gc2.fixed_digital.gain_db = gain_db;
         }
     }
 
@@ -683,10 +728,11 @@ impl AudioProcessingImpl {
                     .capture_multi_band_processing_active(ec_active)
                 {
                     // Copy the multi-band processed audio to the fullband buffer.
-                    // Temporarily take capture_audio to avoid double &mut borrow.
-                    let mut capture = self.capture.capture_audio.take().unwrap();
-                    capture.copy_to_buffer(fullband);
-                    self.capture.capture_audio = Some(capture);
+                    self.capture
+                        .capture_audio
+                        .as_mut()
+                        .unwrap()
+                        .copy_to_buffer(fullband);
                 }
             }
 

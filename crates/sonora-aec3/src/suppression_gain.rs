@@ -4,6 +4,7 @@
 
 use crate::aec_state::AecState;
 use crate::block::Block;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1};
 use crate::config::{EchoCanceller3Config, Suppressor, Tuning};
 use crate::moving_average::MovingAverage;
@@ -110,7 +111,7 @@ fn weight_echo_for_audibility(
 }
 
 /// Per-band masking thresholds computed from the tuning config.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct GainParameters {
     max_inc_factor: f32,
     max_dec_factor_lf: f32,
@@ -155,7 +156,7 @@ impl GainParameters {
 
 /// Detects when the render signal can be considered to have low power and
 /// consist of stationary noise.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct LowNoiseRenderDetector {
     average_power: f32,
 }
@@ -206,6 +207,24 @@ pub(crate) struct SuppressionGain {
     use_unbounded_echo_spectrum: bool,
     dominant_nearend_detector: NearendDetector,
 }
+
+impl_clone_in_place!(SuppressionGain {
+    vector_math,
+    config,
+    num_capture_channels,
+    state_change_duration_blocks,
+    last_gain,
+    last_nearend,
+    last_echo,
+    low_render_detector,
+    initial_state,
+    initial_state_change_counter,
+    nearend_smoothers,
+    nearend_params,
+    normal_params,
+    use_unbounded_echo_spectrum,
+    dominant_nearend_detector
+});
 
 impl SuppressionGain {
     pub(crate) fn new(

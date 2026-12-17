@@ -2,6 +2,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/block.h`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use std::mem;
 
 use crate::common::BLOCK_SIZE;
@@ -11,12 +12,18 @@ use crate::common::BLOCK_SIZE;
 /// The audio is split into one or more frequency bands, each with a sampling
 /// rate of 16 kHz. Each band/channel combination holds `BLOCK_SIZE` (64)
 /// samples.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Block {
     num_bands: usize,
     num_channels: usize,
     data: Vec<f32>,
 }
+
+impl_clone_in_place!(Block {
+    num_bands,
+    num_channels,
+    data
+});
 
 impl Block {
     pub fn new(num_bands: usize, num_channels: usize) -> Self {

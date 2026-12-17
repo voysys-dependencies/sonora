@@ -7,6 +7,7 @@
 //! The C++ code uses a virtual interface (`NearendDetector`). In Rust we use
 //! an enum that dispatches to one of two concrete implementations.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::FFT_LENGTH_BY_2_PLUS_1;
 use crate::config::{DominantNearendDetection, SubbandNearendDetection};
 use crate::moving_average::MovingAverage;
@@ -16,6 +17,25 @@ use crate::moving_average::MovingAverage;
 pub(crate) enum NearendDetector {
     Dominant(DominantNearendDetector),
     Subband(SubbandNearendDetector),
+}
+
+// Vendored copy: `clone_from` into the same variant reuses its allocations (see
+// `clone_in_place`).
+impl Clone for NearendDetector {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Dominant(d) => Self::Dominant(d.clone()),
+            Self::Subband(s) => Self::Subband(s.clone()),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Dominant(to), Self::Dominant(from)) => to.clone_from(from),
+            (Self::Subband(to), Self::Subband(from)) => to.clone_from(from),
+            (to, from) => *to = from.clone(),
+        }
+    }
 }
 
 impl NearendDetector {
@@ -62,6 +82,19 @@ pub(crate) struct DominantNearendDetector {
     trigger_counters: Vec<i32>,
     hold_counters: Vec<i32>,
 }
+
+impl_clone_in_place!(DominantNearendDetector {
+    enr_threshold,
+    enr_exit_threshold,
+    snr_threshold,
+    hold_duration,
+    trigger_threshold,
+    use_during_initial_phase,
+    num_capture_channels,
+    nearend_state,
+    trigger_counters,
+    hold_counters
+});
 
 impl DominantNearendDetector {
     pub(crate) fn new(config: &DominantNearendDetection, num_capture_channels: usize) -> Self {
@@ -147,6 +180,20 @@ pub(crate) struct SubbandNearendDetector {
     one_over_subband_length2: f32,
     nearend_state: bool,
 }
+
+impl_clone_in_place!(SubbandNearendDetector {
+    nearend_threshold,
+    snr_threshold,
+    subband1_low,
+    subband1_high,
+    subband2_low,
+    subband2_high,
+    num_capture_channels,
+    nearend_smoothers,
+    one_over_subband_length1,
+    one_over_subband_length2,
+    nearend_state
+});
 
 impl SubbandNearendDetector {
     pub(crate) fn new(config: &SubbandNearendDetection, num_capture_channels: usize) -> Self {

@@ -1,5 +1,7 @@
 //! Scalar fallback implementations of SIMD operations.
 
+use crate::Biquad;
+
 pub(crate) fn dot_product(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
@@ -116,6 +118,57 @@ pub(crate) fn complex_multiply_accumulate_standard(
         acc_re[i] += x_re[i] * h_re[i] - x_im[i] * h_im[i];
         acc_im[i] += x_re[i] * h_im[i] + x_im[i] * h_re[i];
     }
+}
+
+/// One sample through one section, with the operations of C++ `CascadedBiQuadFilter`
+#[inline(always)]
+fn biquad_step(section: &mut Biquad, input: f32) -> f32 {
+    let [b0, b1, b2] = section.b;
+    let [a1, a2] = section.a;
+    let [x1, x2] = section.x;
+    let [y1, y2] = section.y;
+    let output = b0.mul_add(
+        input,
+        b1.mul_add(x1, b2.mul_add(x2, (-a1).mul_add(y1, -a2 * y2))),
+    );
+    section.x = [input, x1];
+    section.y = [output, y1];
+    output
+}
+
+/// Vendored copy: the sections of `CascadedBiQuadFilter`. Inlined into the `avx2` and `neon`
+/// kernels, built there with their instructions.
+#[inline(always)]
+pub(crate) fn biquad_cascade(sections: &mut [Biquad], y: &mut [f32]) {
+    match sections.len() {
+        0 => {}
+        1 => biquad_cascade_interleaved::<1>(sections, y),
+        2 => biquad_cascade_interleaved::<2>(sections, y),
+        3 => biquad_cascade_interleaved::<3>(sections, y),
+        4 => biquad_cascade_interleaved::<4>(sections, y),
+        _ => {
+            for section in sections {
+                for sample in y.iter_mut() {
+                    *sample = biquad_step(section, *sample);
+                }
+            }
+        }
+    }
+}
+
+/// `N` sections sample by sample, their state in registers. The same operations as one
+/// section after the other: each section sees the same inputs in the same order.
+#[inline(always)]
+fn biquad_cascade_interleaved<const N: usize>(sections: &mut [Biquad], y: &mut [f32]) {
+    let mut local: [Biquad; N] = sections.try_into().expect("N sections");
+    for sample in y.iter_mut() {
+        let mut value = *sample;
+        for section in &mut local {
+            value = biquad_step(section, value);
+        }
+        *sample = value;
+    }
+    sections.copy_from_slice(&local);
 }
 
 #[cfg(test)]

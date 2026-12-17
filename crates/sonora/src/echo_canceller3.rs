@@ -270,6 +270,65 @@ fn fill_sub_frame_from_render_frame(
 }
 
 // ---------------------------------------------------------------------------
+// Standby — what `initialize` puts in place (vendored copy)
+// ---------------------------------------------------------------------------
+
+/// The part of [`EchoCanceller3`] that depends on the number of render channels it uses.
+#[derive(Debug)]
+struct RenderSetup {
+    block_processor: BlockProcessor,
+    render_blocker: FrameBlocker,
+    render_sub_frame_view: Vec<Vec<Vec<f32>>>,
+}
+
+impl RenderSetup {
+    fn new(
+        config: &EchoCanceller3Config,
+        sample_rate_hz: usize,
+        num_bands: usize,
+        num_render_channels_to_aec: usize,
+        num_capture_channels: usize,
+    ) -> Self {
+        Self {
+            block_processor: BlockProcessor::new(
+                config,
+                sample_rate_hz,
+                num_render_channels_to_aec,
+                num_capture_channels,
+            ),
+            render_blocker: FrameBlocker::new(num_bands, num_render_channels_to_aec),
+            render_sub_frame_view: vec![
+                vec![
+                    vec![0.0_f32; SUB_FRAME_LENGTH];
+                    num_render_channels_to_aec
+                ];
+                num_bands
+            ],
+        }
+    }
+}
+
+/// Vendored copy. When the render content changes between mono and proper multichannel,
+/// [`EchoCanceller3::initialize`] gives the echo canceller a fresh block processor, frame
+/// blocker and sub-frame view for the new number of render channels. That happens in a
+/// capture call, so nothing may be allocated or freed: upstream made new ones there, and
+/// dropped the old ones.
+///
+/// Instead both setups are made at construction, and swapped. The one taken into use is
+/// then made fresh by copying a setup kept as made (`clone_from`, which copies into the
+/// existing allocations, see `sonora_aec3::clone_in_place`). The result is what upstream
+/// has: a setup in the state `RenderSetup::new` gives, at the same moment.
+#[derive(Debug)]
+struct Standby {
+    /// The setup for the kind of render content not in use: as made until it is first
+    /// used, then as it was left.
+    other: RenderSetup,
+    /// As made and never used: for mono render content (`[0]`) and for proper
+    /// multichannel render content (`[1]`).
+    pristine: [RenderSetup; 2],
+}
+
+// ---------------------------------------------------------------------------
 // EchoCanceller3
 // ---------------------------------------------------------------------------
 
@@ -309,6 +368,13 @@ pub(crate) struct EchoCanceller3 {
 
     // Core processor.
     block_processor: BlockProcessor,
+
+    // Vendored copy: the setup for the other kind of render content, and the setups kept as
+    // made. `None` when the render content cannot change (one render channel, or stereo
+    // detection off).
+    standby: Option<Box<Standby>>,
+    // Whether the setup in use is the one for proper multichannel render content.
+    multichannel_setup_in_use: bool,
 
     // State.
     saturated_microphone_signal: bool,
@@ -385,17 +451,47 @@ impl EchoCanceller3 {
 
         // Initial render channels is 1 (mono) until stereo content is detected.
         let num_render_channels_to_aec = 1;
-        let render_blocker = FrameBlocker::new(num_bands, num_render_channels_to_aec);
-        let render_block = Block::new(num_bands, num_render_channels_to_aec);
-        let render_sub_frame_view =
-            vec![vec![vec![0.0_f32; SUB_FRAME_LENGTH]; num_render_channels_to_aec]; num_bands];
-
-        let block_processor = BlockProcessor::new(
+        let RenderSetup {
+            block_processor,
+            render_blocker,
+            render_sub_frame_view,
+        } = RenderSetup::new(
             config_selector.active_config(),
             sample_rate_hz,
+            num_bands,
             num_render_channels_to_aec,
             num_capture_channels,
         );
+        // Vendored copy: room for all render channels, so that `initialize` does not
+        // allocate when it sets the number of channels.
+        let mut render_block = Block::new(num_bands, num_render_channels);
+        render_block.set_num_channels(num_render_channels_to_aec);
+
+        // Vendored copy: the render content can change between mono and proper
+        // multichannel only with stereo detection on and more than one render channel; then
+        // `initialize` takes its setups from here.
+        let detect_stereo_content = active.multi_channel.detect_stereo_content;
+        let standby = (detect_stereo_content && num_render_channels > 1).then(|| {
+            let setup = |multichannel_content: bool| {
+                RenderSetup::new(
+                    config_selector.config_for(multichannel_content),
+                    sample_rate_hz,
+                    num_bands,
+                    if multichannel_content {
+                        num_render_channels
+                    } else {
+                        1
+                    },
+                    num_capture_channels,
+                )
+            };
+            Box::new(Standby {
+                other: setup(true),
+                pristine: [setup(false), setup(true)],
+            })
+        });
+        // With stereo detection on, the setup made first is the one for mono content
+        debug_assert!(standby.is_none() || !config_selector.is_multichannel());
 
         let capture_block = Block::new(num_bands, num_capture_channels);
         let capture_sub_frame_view =
@@ -424,6 +520,8 @@ impl EchoCanceller3 {
             linear_output_sub_frame_view,
             block_delay_buffer,
             block_processor,
+            standby,
+            multichannel_setup_in_use: false,
             saturated_microphone_signal: false,
             api_call_metrics: ApiCallJitterMetrics::new(),
         }
@@ -448,20 +546,48 @@ impl EchoCanceller3 {
         self.render_block
             .set_num_channels(self.num_render_channels_to_aec);
 
-        self.render_blocker = FrameBlocker::new(self.num_bands, self.num_render_channels_to_aec);
-
-        self.block_processor = BlockProcessor::new(
-            self.config_selector.active_config(),
-            self.sample_rate_hz,
-            self.num_render_channels_to_aec,
-            self.num_capture_channels,
+        // Vendored copy: a fresh setup without allocating, see `Standby`.
+        let multichannel = self
+            .multichannel_content_detector
+            .is_proper_multi_channel_content_detected();
+        let Some(standby) = &mut self.standby else {
+            // Not reached: without a standby the detection never changes. As upstream.
+            self.render_blocker =
+                FrameBlocker::new(self.num_bands, self.num_render_channels_to_aec);
+            self.block_processor = BlockProcessor::new(
+                self.config_selector.active_config(),
+                self.sample_rate_hz,
+                self.num_render_channels_to_aec,
+                self.num_capture_channels,
+            );
+            self.render_sub_frame_view =
+                vec![
+                    vec![vec![0.0_f32; SUB_FRAME_LENGTH]; self.num_render_channels_to_aec];
+                    self.num_bands
+                ];
+            return;
+        };
+        if multichannel != self.multichannel_setup_in_use {
+            mem::swap(
+                &mut self.block_processor,
+                &mut standby.other.block_processor,
+            );
+            mem::swap(&mut self.render_blocker, &mut standby.other.render_blocker);
+            mem::swap(
+                &mut self.render_sub_frame_view,
+                &mut standby.other.render_sub_frame_view,
+            );
+            self.multichannel_setup_in_use = multichannel;
+        }
+        let pristine = &standby.pristine[usize::from(multichannel)];
+        self.block_processor.clone_from(&pristine.block_processor);
+        self.render_blocker.clone_from(&pristine.render_blocker);
+        self.render_sub_frame_view
+            .clone_from(&pristine.render_sub_frame_view);
+        debug_assert_eq!(
+            self.render_sub_frame_view[0].len(),
+            self.num_render_channels_to_aec
         );
-
-        self.render_sub_frame_view =
-            vec![
-                vec![vec![0.0_f32; SUB_FRAME_LENGTH]; self.num_render_channels_to_aec];
-                self.num_bands
-            ];
     }
 
     /// Stores an internal copy of the split-band render signal.
@@ -560,15 +686,11 @@ impl EchoCanceller3 {
             &mut self.capture_sub_frame_view,
         );
 
-        // Convert sub-frame slices to the format FrameBlocker expects.
-        let sub_frame_refs: Vec<Vec<&[f32]>> = self
-            .capture_sub_frame_view
-            .iter()
-            .map(|band| band.iter().map(|ch| ch.as_slice()).collect())
-            .collect();
-
         self.capture_blocker
-            .insert_sub_frame_and_extract_block(&sub_frame_refs, &mut self.capture_block);
+            .insert_owned_sub_frame_and_extract_block(
+                &self.capture_sub_frame_view,
+                &mut self.capture_block,
+            );
 
         // Process through block processor.
         let echo_path_gain_change = level_change || aec_reference_is_downmixed_stereo;
@@ -679,14 +801,11 @@ impl EchoCanceller3 {
                     &mut self.render_sub_frame_view,
                 );
 
-                let sub_frame_refs: Vec<Vec<&[f32]>> = self
-                    .render_sub_frame_view
-                    .iter()
-                    .map(|band| band.iter().map(|ch| ch.as_slice()).collect())
-                    .collect();
-
                 self.render_blocker
-                    .insert_sub_frame_and_extract_block(&sub_frame_refs, &mut self.render_block);
+                    .insert_owned_sub_frame_and_extract_block(
+                        &self.render_sub_frame_view,
+                        &mut self.render_block,
+                    );
                 self.block_processor.buffer_render(&self.render_block);
             }
 

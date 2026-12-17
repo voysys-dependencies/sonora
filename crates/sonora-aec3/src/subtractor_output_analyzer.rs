@@ -6,6 +6,7 @@
 //! Ported from
 //! `modules/audio_processing/aec3/subtractor_output_analyzer.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::BLOCK_SIZE;
 use crate::subtractor_output::SubtractorOutput;
 
@@ -14,6 +15,8 @@ use crate::subtractor_output::SubtractorOutput;
 pub(crate) struct SubtractorOutputAnalyzer {
     filters_converged: Vec<bool>,
 }
+
+impl_clone_in_place!(SubtractorOutputAnalyzer { filters_converged });
 
 impl SubtractorOutputAnalyzer {
     pub(crate) fn new(num_capture_channels: usize) -> Self {

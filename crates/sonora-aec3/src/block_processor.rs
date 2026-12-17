@@ -7,6 +7,7 @@
 
 use crate::block::Block;
 use crate::block_processor_metrics::BlockProcessorMetrics;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE_MS, num_bands_for_rate, valid_full_band_rate};
 use crate::config::EchoCanceller3Config;
 use crate::delay_estimate::DelayEstimate;
@@ -31,6 +32,20 @@ pub struct BlockProcessor {
     capture_call_counter: usize,
     estimated_delay: Option<DelayEstimate>,
 }
+
+impl_clone_in_place!(BlockProcessor {
+    config,
+    capture_properly_started,
+    render_properly_started,
+    sample_rate_hz,
+    render_buffer,
+    delay_controller,
+    echo_remover,
+    metrics,
+    render_event,
+    capture_call_counter,
+    estimated_delay
+});
 
 /// Metrics output from the block processor.
 #[derive(Debug, Clone, Copy, Default)]
@@ -266,6 +281,58 @@ mod tests {
             block_processor.buffer_render(&block);
             block_processor.process_capture(false, false, None, &mut capture);
             block_processor.update_echo_leakage_status(false);
+        }
+    }
+
+    /// Vendored copy: `clone_from` gives a used block processor back every bit of the state
+    /// of the one it copies (see `clone_in_place`). Compared through `Debug`, which prints
+    /// every field.
+    #[test]
+    fn clone_from_restores_the_whole_state() {
+        for (config, num_render_channels) in [
+            (EchoCanceller3Config::default(), 1),
+            (
+                EchoCanceller3Config::create_default_multichannel_config(),
+                2,
+            ),
+        ] {
+            let pristine = BlockProcessor::new(&config, 48000, num_render_channels, 2);
+            let mut used = BlockProcessor::new(&config, 48000, num_render_channels, 2);
+            let fresh = format!("{pristine:?}");
+            assert_eq!(format!("{used:?}"), fresh);
+
+            // Some seconds of noise and its echo, so that every part has state
+            let mut seed = 1u32;
+            let mut noise = move || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0) * 3000.0
+            };
+            let mut render = Block::new(3, num_render_channels);
+            let mut capture = Block::new(3, 2);
+            let mut previous = vec![0.0; 3 * 64];
+            for _ in 0..5 * NUM_BLOCKS_PER_SECOND {
+                for band in 0..3 {
+                    for channel in 0..num_render_channels {
+                        for sample in render.view_mut(band, channel) {
+                            *sample = noise();
+                        }
+                    }
+                    for channel in 0..2 {
+                        let echo = &previous[band * 64..][..64];
+                        for (sample, echo) in capture.view_mut(band, channel).iter_mut().zip(echo) {
+                            *sample = 0.5 * echo + 0.01 * noise();
+                        }
+                    }
+                    previous[band * 64..][..64].copy_from_slice(render.view(band, 0));
+                }
+                used.buffer_render(&render);
+                used.process_capture(false, false, None, &mut capture);
+            }
+            used.set_capture_output_usage(false);
+            assert_ne!(format!("{used:?}"), fresh);
+
+            used.clone_from(&pristine);
+            assert_eq!(format!("{used:?}"), fresh);
         }
     }
 

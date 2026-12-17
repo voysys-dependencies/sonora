@@ -7,6 +7,7 @@
 
 use crate::block::Block;
 use crate::clockdrift_detector::ClockdriftLevel;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE_LOG2, NUM_BLOCKS_PER_SECOND};
 use crate::config::EchoCanceller3Config;
 use crate::delay_estimate::{DelayEstimate, DelayEstimateQuality};
@@ -52,6 +53,17 @@ pub(crate) struct RenderDelayController {
     delay_change_counter: i32,
     last_delay_estimate_quality: DelayEstimateQuality,
 }
+
+impl_clone_in_place!(RenderDelayController {
+    hysteresis_limit_blocks,
+    delay,
+    delay_estimator,
+    metrics,
+    delay_samples,
+    capture_call_counter,
+    delay_change_counter,
+    last_delay_estimate_quality
+});
 
 impl RenderDelayController {
     pub(crate) fn new(

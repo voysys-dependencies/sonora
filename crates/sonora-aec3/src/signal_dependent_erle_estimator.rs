@@ -5,6 +5,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/signal_dependent_erle_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCK_SIZE, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, X2_BAND_ENERGY_THRESHOLD,
 };
@@ -134,6 +135,23 @@ pub(crate) struct SignalDependentErleEstimator {
     num_updates: Vec<[i32; SUBBANDS]>,
     n_active_sections: Vec<[usize; FFT_LENGTH_BY_2_PLUS_1]>,
 }
+
+impl_clone_in_place!(SignalDependentErleEstimator {
+    min_erle,
+    num_sections,
+    band_to_subband,
+    max_erle,
+    section_boundaries_blocks,
+    use_onset_detection,
+    erle,
+    erle_onset_compensated,
+    s2_section_accum,
+    erle_estimators,
+    erle_ref,
+    correction_factors,
+    num_updates,
+    n_active_sections
+});
 
 impl SignalDependentErleEstimator {
     pub(crate) fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {

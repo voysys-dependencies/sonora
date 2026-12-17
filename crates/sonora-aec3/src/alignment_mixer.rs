@@ -6,6 +6,7 @@
 //! Ported from `modules/audio_processing/aec3/alignment_mixer.h/cc`.
 
 use crate::block::Block;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE, NUM_BLOCKS_PER_SECOND};
 use crate::config::AlignmentMixing;
 
@@ -49,6 +50,18 @@ pub(crate) struct AlignmentMixer {
     selected_channel: usize,
     block_counter: usize,
 }
+
+impl_clone_in_place!(AlignmentMixer {
+    num_channels,
+    one_by_num_channels,
+    excitation_energy_threshold,
+    prefer_first_two_channels,
+    selection_variant,
+    strong_block_counters,
+    cumulative_energies,
+    selected_channel,
+    block_counter
+});
 
 impl AlignmentMixer {
     pub(crate) fn new(num_channels: usize, config: &AlignmentMixing) -> Self {

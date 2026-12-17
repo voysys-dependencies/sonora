@@ -2,6 +2,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/reverb_decay_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use std::cmp::Ordering;
 
 use crate::common::{FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_LOG2, fast_approx_log2f};
@@ -65,7 +66,7 @@ fn block_energy_average(h: &[f32], block_index: usize) -> f32 {
 }
 
 /// Estimates the decay of the late reverb using linear regression.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct LateReverbLinearRegressor {
     nz: f32,
     nn: f32,
@@ -130,6 +131,14 @@ struct EarlyReverbLengthEstimator {
     block_counter: usize,
     n_sections: usize,
 }
+
+impl_clone_in_place!(EarlyReverbLengthEstimator {
+    numerators_smooth,
+    numerators,
+    coefficients_counter,
+    block_counter,
+    n_sections
+});
 
 impl EarlyReverbLengthEstimator {
     fn new(max_blocks: usize) -> Self {
@@ -242,6 +251,24 @@ pub(crate) struct ReverbDecayEstimator {
     tail_gain: f32,
     smoothing_constant: f32,
 }
+
+impl_clone_in_place!(ReverbDecayEstimator {
+    filter_length_blocks,
+    filter_length_coefficients,
+    use_adaptive_echo_decay,
+    late_reverb_decay_estimator,
+    early_reverb_estimator,
+    late_reverb_start,
+    late_reverb_end,
+    block_to_analyze,
+    estimation_region_candidate_size,
+    estimation_region_identified,
+    previous_gains,
+    decay,
+    mild_decay,
+    tail_gain,
+    smoothing_constant
+});
 
 impl ReverbDecayEstimator {
     pub(crate) fn new(config: &EchoCanceller3Config) -> Self {

@@ -6,6 +6,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/fullband_erle_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCKS_TO_HOLD_ERLE, FFT_LENGTH_BY_2_PLUS_1, X2_BAND_ENERGY_THRESHOLD, fast_approx_log2f,
 };
@@ -15,7 +16,7 @@ const EPSILON: f32 = 1e-3;
 const POINTS_TO_ACCUMULATE: i32 = 6;
 
 /// Instantaneous ERLE estimator with quality tracking.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ErleInstantaneous {
     clamp_inst_quality_to_zero: bool,
     clamp_inst_quality_to_one: bool,
@@ -143,6 +144,14 @@ pub(crate) struct FullBandErleEstimator {
     instantaneous_erle: Vec<ErleInstantaneous>,
     linear_filters_qualities: Vec<Option<f32>>,
 }
+
+impl_clone_in_place!(FullBandErleEstimator {
+    min_erle_log2,
+    hold_counters_instantaneous_erle,
+    erle_time_domain_log2,
+    instantaneous_erle,
+    linear_filters_qualities
+});
 
 impl FullBandErleEstimator {
     pub(crate) fn new(config: &ErleConfig, num_capture_channels: usize) -> Self {

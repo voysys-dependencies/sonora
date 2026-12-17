@@ -6,7 +6,7 @@
 use sonora_simd::SimdBackend;
 
 /// Provides SIMD-optimized elementwise vector operations.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct VectorMath {
     backend: SimdBackend,
 }

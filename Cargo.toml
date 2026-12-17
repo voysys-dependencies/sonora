@@ -10,6 +10,7 @@ members = [
     "crates/sonora-ns",
     "crates/sonora-simd",
     "crates/sonora-fft",
+    "crates/sonora-vendor-tests",
 ]
 
 [workspace.package]
@@ -74,3 +75,27 @@ codegen-units = 1
 lto = "thin"
 codegen-units = 1
 debug = true
+
+[profile.dev.package.sonora]
+opt-level = 3
+
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+
+[profile.dev.package.sonora-agc2]
+opt-level = 3
+
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+
+[profile.dev.package.sonora-fft]
+opt-level = 3
+
+[profile.dev.package.sonora-ns]
+opt-level = 3
+
+[profile.dev.package.sonora-simd]
+opt-level = 3
+
+[profile.dev.package.sonora-vendor-tests]
+opt-level = 3

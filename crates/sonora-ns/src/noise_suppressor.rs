@@ -278,6 +278,13 @@ pub struct NoiseSuppressor {
     /// Upper band gain computed during the most recent `process()` call.
     /// Only meaningful when `num_bands > 1`.
     cached_upper_band_gain: f32,
+    /// Vendored copy: the gain `process_upper_band` applied last, so that the first block
+    /// after a level change can ramp from it (see `set_level`).
+    applied_upper_band_gain: f32,
+    /// Vendored copy: `set_level` was called since the last `process`.
+    level_changed: bool,
+    /// Vendored copy: the gain the upper bands ramp from in this block, after a level change.
+    upper_band_ramp_from: Option<f32>,
 }
 
 impl NoiseSuppressor {
@@ -292,6 +299,9 @@ impl NoiseSuppressor {
             channel: ChannelState::new(suppression_params, 1),
             filter_bank_state: FilterBankState::new(),
             cached_upper_band_gain: 1.0,
+            applied_upper_band_gain: 1.0,
+            level_changed: false,
+            upper_band_ramp_from: None,
         }
     }
 
@@ -311,6 +321,9 @@ impl NoiseSuppressor {
             channel: ChannelState::new(suppression_params, num_bands),
             filter_bank_state: FilterBankState::new(),
             cached_upper_band_gain: 1.0,
+            applied_upper_band_gain: 1.0,
+            level_changed: false,
+            upper_band_ramp_from: None,
         }
     }
 
@@ -319,6 +332,33 @@ impl NoiseSuppressor {
         Self::new(NsConfig {
             target_level: level,
         })
+    }
+
+    /// Changes the suppression level, keeping everything the suppressor has learnt.
+    ///
+    /// Vendored copy, so that a level can be changed without making a new suppressor
+    /// (which allocates and starts the noise estimation over). The level only selects the
+    /// suppression parameters; the suppressor then goes on as one made at the new level,
+    /// from the state it has.
+    ///
+    /// The new minimum gain can move the upper-band gain at once (0.14 to 0.5 after ten
+    /// seconds of noise at very high, changed to low). As in 0.2.0, the upper-band gain is
+    /// otherwise constant within a block and steps at block boundaries, by up to about 0.1
+    /// in steady state (`tests::level_change_ramps_the_upper_band_gain`); a step of the size
+    /// a level change makes would click, so in the first block after a level change
+    /// `process_upper_band` ramps linearly from the gain it applied last to the new one.
+    /// The lower band needs nothing: its filter is applied in the frequency domain and the
+    /// change is spread by the overlap-add.
+    pub fn set_level(&mut self, level: SuppressionLevel) {
+        self.level_changed = true;
+        let suppression_params = SuppressionParams::for_level(level);
+        self.suppression_params = suppression_params;
+        self.channel
+            .wiener_filter
+            .set_suppression_params(suppression_params);
+        self.channel
+            .noise_estimator
+            .set_suppression_params(suppression_params);
     }
 
     /// Analyze a frame for noise estimation.
@@ -430,6 +470,10 @@ impl NoiseSuppressor {
     /// retrieve the gain, and [`process_upper_band()`](Self::process_upper_band) to apply delay and
     /// gain to upper bands.
     pub fn process(&mut self, frame: &mut [f32; NS_FRAME_SIZE]) {
+        // Vendored copy: see `set_level`
+        self.upper_band_ramp_from = self.level_changed.then_some(self.applied_upper_band_gain);
+        self.level_changed = false;
+
         let ch = &mut self.channel;
         let fbs = &mut self.filter_bank_state;
 
@@ -545,9 +589,19 @@ impl NoiseSuppressor {
         );
 
         // Apply gain and write back.
-        for j in 0..NS_FRAME_SIZE {
-            frame[j] = gain * delayed_frame[j];
+        if let Some(from) = self.upper_band_ramp_from {
+            // Vendored copy: the first block after a level change, from the gain applied
+            // last to `gain` at the last sample (see `set_level`).
+            let step = (gain - from) / NS_FRAME_SIZE as f32;
+            for j in 0..NS_FRAME_SIZE {
+                frame[j] = (from + step * (j + 1) as f32) * delayed_frame[j];
+            }
+        } else {
+            for j in 0..NS_FRAME_SIZE {
+                frame[j] = gain * delayed_frame[j];
+            }
         }
+        self.applied_upper_band_gain = gain;
     }
 
     /// Clamp all bands (including band 0) to `[-32768, 32767]`.
@@ -565,6 +619,118 @@ impl NoiseSuppressor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::array;
+
+    /// Noise on band 0, with talk-like bursts, deterministic
+    struct Input(u32, usize);
+
+    impl Input {
+        fn frame(&mut self) -> [f32; NS_FRAME_SIZE] {
+            self.1 += 1;
+            let burst = (self.1 / 50) % 3 == 2;
+            array::from_fn(|i| {
+                self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = ((self.0 >> 8) as f32 / (1 << 23) as f32 - 1.0) * 300.0;
+                let tone = if burst {
+                    3000.0 * (i as f32 * 0.3 + self.1 as f32).sin()
+                } else {
+                    0.0
+                };
+                noise + tone
+            })
+        }
+    }
+
+    const LEVELS: [SuppressionLevel; 4] = [
+        SuppressionLevel::K6dB,
+        SuppressionLevel::K12dB,
+        SuppressionLevel::K18dB,
+        SuppressionLevel::K21dB,
+    ];
+
+    /// Runs one frame, with a constant upper band of 1000; returns that band's output
+    fn frame_with_upper_band(ns: &mut NoiseSuppressor, input: &mut Input) -> [f32; NS_FRAME_SIZE] {
+        let mut frame = input.frame();
+        ns.analyze(&frame);
+        ns.process(&mut frame);
+        let mut upper = [1000.0f32; NS_FRAME_SIZE];
+        ns.process_upper_band(&mut upper, 0, ns.upper_band_gain());
+        upper
+    }
+
+    /// The largest step between adjacent samples of `blocks`, read as one signal
+    fn largest_step(blocks: &[[f32; NS_FRAME_SIZE]]) -> f32 {
+        let samples: Vec<f32> = blocks.iter().flatten().copied().collect();
+        samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Vendored copy. In steady state (as in 0.2.0) the upper-band gain is constant within
+    /// a block and steps at block boundaries. After a level change the step to the new
+    /// minimum gain would be larger than those, so the first block ramps instead: across
+    /// the boundary of a level change no step is larger than the largest steady-state step,
+    /// for every transition, after ten seconds at the old level.
+    #[test]
+    fn level_change_ramps_the_upper_band_gain() {
+        // Steady state, without level changes: the steps 0.2.0 makes
+        let mut steady = 0.0f32;
+        for level in LEVELS {
+            let mut ns = NoiseSuppressor::new_with_bands(
+                NsConfig {
+                    target_level: level,
+                },
+                3,
+            );
+            let mut input = Input(7, 0);
+            let blocks: Vec<_> = (0..1000)
+                .map(|_| frame_with_upper_band(&mut ns, &mut input))
+                .collect();
+            steady = steady.max(largest_step(&blocks[100..]));
+        }
+
+        let mut worst = (0.0f32, 0.0f32, LEVELS[0], LEVELS[0]);
+        for from in LEVELS {
+            for to in LEVELS.into_iter().filter(|&to| to != from) {
+                let mut ns = NoiseSuppressor::new_with_bands(NsConfig { target_level: from }, 3);
+                let mut input = Input(7, 0);
+                // Ten seconds of noise only
+                let mut last = [0.0; NS_FRAME_SIZE];
+                for _ in 0..1000 {
+                    input.1 = 0;
+                    last = frame_with_upper_band(&mut ns, &mut input);
+                }
+                let before = ns.upper_band_gain();
+                ns.set_level(to);
+                input.1 = 0;
+                let first = frame_with_upper_band(&mut ns, &mut input);
+                let after = ns.upper_band_gain();
+                let second = frame_with_upper_band(&mut ns, &mut input);
+                // Into the ramped block and through it; the next boundary is an ordinary one
+                let step = largest_step(&[last, first]);
+                let next = largest_step(&[first, second]);
+                assert!(next <= steady, "{from:?} -> {to:?}: next block {next}");
+                // Without the ramp the step would be the whole change of the gain
+                let unramped = (after - before).abs() * 1000.0;
+                assert!(
+                    step <= unramped / NS_FRAME_SIZE as f32 + 1e-2 || unramped < 1e-3,
+                    "{from:?} -> {to:?}: step {step}, gain {before} -> {after}"
+                );
+                if unramped > worst.0 {
+                    worst = (unramped, step, from, to);
+                }
+            }
+        }
+        let (unramped, step, from, to) = worst;
+        assert!(
+            step <= steady,
+            "{from:?} -> {to:?}: step {step} over the largest steady-state step {steady}"
+        );
+        println!(
+            "worst level change {from:?} -> {to:?}: a step of {unramped} without the ramp, {step} with it; largest steady-state step {steady}"
+        );
+    }
 
     #[test]
     fn new_creates_valid_instance() {

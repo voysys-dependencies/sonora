@@ -3,6 +3,7 @@
 //! Ported from `modules/audio_processing/aec3/spectrum_buffer.h/cc`.
 
 use crate::circular_buffer::RingIndex;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::FFT_LENGTH_BY_2_PLUS_1;
 
 /// Circular buffer of per-channel power spectra with read/write indices.
@@ -14,6 +15,8 @@ pub(crate) struct SpectrumBuffer {
     /// `buffer[slot][channel]` — power spectrum array.
     pub buffer: Vec<Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>>,
 }
+
+impl_clone_in_place!(SpectrumBuffer { index, buffer });
 
 impl SpectrumBuffer {
     pub(crate) fn new(size: usize, num_channels: usize) -> Self {

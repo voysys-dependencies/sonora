@@ -116,7 +116,7 @@ fn echo_generating_power(
 }
 
 /// Estimates the residual echo power after echo cancellation.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ResidualEchoEstimator {
     config: EchoCanceller3Config,
     num_render_channels: usize,
@@ -282,7 +282,8 @@ impl ResidualEchoEstimator {
 
     fn update_render_noise_power(&mut self, render_buffer: &RenderBuffer<'_>) {
         let x2 = render_buffer.spectrum(0);
-        let render_power: Vec<f32>;
+        // An array, as in `update_reverb` below: a `Vec` here allocated on every block.
+        let render_power: [f32; FFT_LENGTH_BY_2_PLUS_1];
         let render_power_ref: &[f32];
 
         if self.num_render_channels > 1 {
@@ -292,7 +293,7 @@ impl ResidualEchoEstimator {
                     *pd_k += cp_k;
                 }
             }
-            render_power = power_data.to_vec();
+            render_power = power_data;
             render_power_ref = &render_power;
         } else {
             render_power_ref = &x2[0];

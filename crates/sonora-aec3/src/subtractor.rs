@@ -12,6 +12,7 @@ use crate::adaptive_fir_filter_erl::compute_erl;
 use crate::aec_state::AecState;
 use crate::aec3_fft::{Aec3Fft, Window};
 use crate::block::Block;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::coarse_filter_update_gain::CoarseFilterUpdateGain;
 use crate::common::{
     BLOCK_SIZE, FFT_LENGTH, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, get_time_domain_length,
@@ -57,7 +58,7 @@ fn scale_filter_output(y: &[f32], factor: f32, e: &mut [f32], s: &mut [f32]) {
 
 /// Estimates filter misadjustment and recommends scaling when the
 /// prediction error energy is much larger than the microphone signal energy.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct FilterMisadjustmentEstimator {
     n_blocks: i32,
     n_blocks_acum: i32,
@@ -140,6 +141,23 @@ pub(crate) struct Subtractor {
     refined_frequency_responses: Vec<Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>>,
     refined_impulse_responses: Vec<Vec<f32>>,
 }
+
+impl_clone_in_place!(Subtractor {
+    fft,
+    backend,
+    config,
+    num_capture_channels,
+    use_coarse_filter_reset_hangover,
+    refined_filters,
+    coarse_filters,
+    refined_gains,
+    coarse_gains,
+    filter_misadjustment_estimators,
+    poor_coarse_filter_counters,
+    coarse_filter_reset_hangover,
+    refined_frequency_responses,
+    refined_impulse_responses
+});
 
 impl Subtractor {
     pub(crate) fn new(

@@ -12,7 +12,7 @@ const N_BLOCKS_INITIAL_PHASE: usize = NUM_BLOCKS_PER_SECOND * 2;
 const WINDOW_LENGTH: usize = 13;
 
 /// Noise power spectrum estimator.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct NoiseSpectrum {
     noise_spectrum: [f32; FFT_LENGTH_BY_2_PLUS_1],
     block_counter: usize,
@@ -110,7 +110,7 @@ impl NoiseSpectrum {
 }
 
 /// Estimates whether the render signal is stationary.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct StationarityEstimator {
     noise: NoiseSpectrum,
     hangovers: [i32; FFT_LENGTH_BY_2_PLUS_1],

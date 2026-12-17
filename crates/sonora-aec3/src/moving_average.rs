@@ -2,6 +2,8 @@
 //!
 //! Ported from `modules/audio_processing/aec3/moving_average.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
+
 /// Computes the running average over the last `mem_len` input vectors.
 #[derive(Debug)]
 pub(crate) struct MovingAverage {
@@ -11,6 +13,14 @@ pub(crate) struct MovingAverage {
     memory: Vec<f32>,
     mem_index: usize,
 }
+
+impl_clone_in_place!(MovingAverage {
+    num_elem,
+    mem_len,
+    scaling,
+    memory,
+    mem_index
+});
 
 impl MovingAverage {
     /// Creates an instance that accepts inputs of length `num_elem` and

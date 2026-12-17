@@ -2,6 +2,8 @@
 //!
 //! Ported from `modules/audio_processing/aec3/downsampled_render_buffer.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
+
 /// Circular buffer of downsampled render data with read/write indices.
 ///
 /// Unlike `BlockBuffer`/`SpectrumBuffer`/`FftBuffer`, this stores a flat
@@ -14,6 +16,13 @@ pub(crate) struct DownsampledRenderBuffer {
     pub write: usize,
     pub read: usize,
 }
+
+impl_clone_in_place!(DownsampledRenderBuffer {
+    size,
+    buffer,
+    write,
+    read
+});
 
 impl DownsampledRenderBuffer {
     pub(crate) fn new(downsampled_buffer_size: usize) -> Self {

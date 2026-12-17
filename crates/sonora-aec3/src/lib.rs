@@ -13,6 +13,7 @@ pub(crate) mod block_processor_metrics;
 pub(crate) mod cascaded_biquad_filter;
 pub(crate) mod circular_buffer;
 pub(crate) mod clockdrift_detector;
+pub(crate) mod clone_in_place;
 pub(crate) mod coarse_filter_update_gain;
 pub(crate) mod comfort_noise_generator;
 pub mod common;

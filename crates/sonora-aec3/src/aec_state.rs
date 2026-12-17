@@ -7,6 +7,7 @@
 //! Ported from `modules/audio_processing/aec3/aec_state.h/cc`.
 
 use crate::block::Block;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, NUM_BLOCKS_PER_SECOND};
 use crate::config::EchoCanceller3Config;
 use crate::delay_estimate::DelayEstimate;
@@ -99,7 +100,7 @@ fn compute_avg_render_reverb(
 // --- Nested state classes ---
 
 /// Controls the transition from the initial state parameter set.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct InitialState {
     conservative_initial_phase: bool,
     initial_state_seconds: f32,
@@ -158,6 +159,13 @@ struct FilterDelay {
     min_filter_delay: i32,
     external_delay: Option<DelayEstimate>,
 }
+
+impl_clone_in_place!(FilterDelay {
+    delay_headroom_blocks,
+    filter_delays_blocks,
+    min_filter_delay,
+    external_delay
+});
 
 impl FilterDelay {
     fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {
@@ -227,6 +235,15 @@ struct FilteringQualityAnalyzer {
     usable_linear_filter_estimates: Vec<bool>,
 }
 
+impl_clone_in_place!(FilteringQualityAnalyzer {
+    use_linear_filter,
+    overall_usable_linear_estimates,
+    filter_update_blocks_since_reset,
+    filter_update_blocks_since_start,
+    convergence_seen,
+    usable_linear_filter_estimates
+});
+
 impl FilteringQualityAnalyzer {
     fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {
         Self {
@@ -289,7 +306,7 @@ impl FilteringQualityAnalyzer {
 }
 
 /// Detects whether the echo is saturated.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SaturationDetector {
     saturated_echo: bool,
 }
@@ -370,6 +387,29 @@ pub(crate) struct AecState {
     avg_render_reverb: ReverbModel,
     subtractor_output_analyzer: SubtractorOutputAnalyzer,
 }
+
+impl_clone_in_place!(AecState {
+    config,
+    num_capture_channels,
+    deactivate_initial_state_reset_at_echo_path_change,
+    full_reset_at_echo_path_change,
+    subtractor_analyzer_reset_at_echo_path_change,
+    initial_state,
+    delay_state,
+    transparent_state,
+    filter_quality_state,
+    saturation_detector,
+    erl_estimator,
+    erle_estimator,
+    strong_not_saturated_render_blocks,
+    blocks_with_active_render,
+    capture_signal_saturation,
+    filter_analyzer,
+    echo_audibility,
+    reverb_model_estimator,
+    avg_render_reverb,
+    subtractor_output_analyzer
+});
 
 impl AecState {
     pub(crate) fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {

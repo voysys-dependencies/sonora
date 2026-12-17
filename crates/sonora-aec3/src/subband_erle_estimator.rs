@@ -5,6 +5,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/subband_erle_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCKS_TO_HOLD_ERLE, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, X2_BAND_ENERGY_THRESHOLD,
 };
@@ -26,6 +27,13 @@ struct AccumulatedSpectra {
     low_render_energy: Vec<[bool; FFT_LENGTH_BY_2_PLUS_1]>,
     num_points: Vec<i32>,
 }
+
+impl_clone_in_place!(AccumulatedSpectra {
+    y2,
+    e2,
+    low_render_energy,
+    num_points
+});
 
 impl AccumulatedSpectra {
     fn new(num_capture_channels: usize) -> Self {
@@ -53,6 +61,20 @@ pub(crate) struct SubbandErleEstimator {
     coming_onset: Vec<[bool; FFT_LENGTH_BY_2_PLUS_1]>,
     hold_counters: Vec<[i32; FFT_LENGTH_BY_2_PLUS_1]>,
 }
+
+impl_clone_in_place!(SubbandErleEstimator {
+    use_onset_detection,
+    min_erle,
+    max_erle,
+    use_min_erle_during_onsets,
+    accum_spectra,
+    erle,
+    erle_onset_compensated,
+    erle_unbounded,
+    erle_during_onsets,
+    coming_onset,
+    hold_counters
+});
 
 impl SubbandErleEstimator {
     pub(crate) fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {

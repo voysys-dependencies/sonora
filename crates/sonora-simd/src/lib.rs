@@ -11,6 +11,22 @@ mod sse2;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx2;
 
+/// One second-order section of a cascaded IIR filter, direct form 1, with its state:
+/// `y[n] = b0 x[n] + b1 x[n-1] + b2 x[n-2] - a1 y[n-1] - a2 y[n-2]`.
+///
+/// Vendored copy: added, for [`SimdBackend::biquad_cascade`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Biquad {
+    /// `[b0, b1, b2]`
+    pub b: [f32; 3],
+    /// `[a1, a2]`, the leading 1 implicit
+    pub a: [f32; 2],
+    /// `[x[n-1], x[n-2]]`
+    pub x: [f32; 2],
+    /// `[y[n-1], y[n-2]]`
+    pub y: [f32; 2],
+}
+
 /// Available SIMD backends, selected at runtime based on CPU features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimdBackend {
@@ -136,6 +152,26 @@ impl SimdBackend {
             #[cfg(target_arch = "aarch64")]
             // SAFETY: NEON is always available on aarch64.
             Self::Neon => unsafe { neon::multiply_accumulate(acc, a, b) },
+        }
+    }
+
+    /// Filters `y` in place through `sections`, one after the other, updating their state.
+    ///
+    /// Vendored copy: added. Each sample of each section is computed as C++
+    /// `CascadedBiQuadFilter` does, with fused multiply-adds, so the output is the same on
+    /// every backend to the bit. The recursion leaves nothing to compute in lanes; the
+    /// backends with FMA run the `mul_add`s as instructions where the scalar build calls a
+    /// function for each on x86, and up to four sections run sample by sample, so that the
+    /// CPU overlaps their recursions.
+    pub fn biquad_cascade(self, sections: &mut [Biquad], y: &mut [f32]) {
+        match self {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: detect_backend() only returns Avx2 after confirming avx2+fma support.
+            Self::Avx2 => unsafe { avx2::biquad_cascade(sections, y) },
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: NEON is always available on aarch64.
+            Self::Neon => unsafe { neon::biquad_cascade(sections, y) },
+            _ => fallback::biquad_cascade(sections, y),
         }
     }
 

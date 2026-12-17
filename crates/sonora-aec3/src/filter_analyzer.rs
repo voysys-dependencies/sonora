@@ -6,6 +6,7 @@
 //! Ported from `modules/audio_processing/aec3/filter_analyzer.h/cc`.
 
 use crate::block::Block;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCK_SIZE, BLOCK_SIZE_LOG2, FFT_LENGTH_BY_2, NUM_BLOCKS_PER_SECOND, get_time_domain_length,
 };
@@ -43,7 +44,7 @@ struct FilterRegion {
 
 /// Detects whether the filter impulse response shape has been consistent
 /// over time.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ConsistentFilterDetector {
     significant_peak: bool,
     filter_floor_accum: f32,
@@ -162,7 +163,7 @@ impl ConsistentFilterDetector {
 }
 
 /// Per-channel filter analysis state.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct FilterAnalysisState {
     gain: f32,
     peak_index: usize,
@@ -203,6 +204,17 @@ pub(crate) struct FilterAnalyzer {
     filter_delays_blocks: Vec<i32>,
     min_filter_delay_blocks: i32,
 }
+
+impl_clone_in_place!(FilterAnalyzer {
+    bounded_erl,
+    default_gain,
+    h_highpass,
+    blocks_since_reset,
+    region,
+    filter_analysis_states,
+    filter_delays_blocks,
+    min_filter_delay_blocks
+});
 
 impl FilterAnalyzer {
     pub(crate) fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {

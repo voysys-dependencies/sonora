@@ -219,7 +219,7 @@ const SQRT_HANNING_128: [f32; FFT_LENGTH] = [
 /// Wrapper providing 128-point real-valued FFT for AEC3.
 ///
 /// Uses `sonora_fft::ooura_fft` (128-point Ooura FFT) under the hood.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Aec3Fft;
 
 impl Aec3Fft {

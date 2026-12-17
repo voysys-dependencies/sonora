@@ -4,6 +4,26 @@
 //! (0–8 kHz, 8–16 kHz, 16–24 kHz) and can merge them back.
 //!
 //! Ported from `modules/audio_processing/three_band_filter_bank.h/cc`.
+//!
+//! Vendored copy: the filter runs in AVX2+FMA (x86) or NEON (aarch64) where the CPU has it,
+//! see `avx2.rs` and `neon.rs`. Every output sample is computed with the same operations in
+//! the same order as the scalar code, so the output is bit-identical to it.
+
+use sonora_simd::SimdBackend;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod avx2;
+#[cfg(target_arch = "aarch64")]
+mod neon;
+
+/// The kernels [`ThreeBandFilterBank::analysis_with`] and
+/// [`ThreeBandFilterBank::synthesis_with`] are built with: a const generic, so that each
+/// SIMD module's `#[target_feature]` wrapper gets its own copy compiled for its instructions.
+const SCALAR: u8 = 0;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const AVX2: u8 = 1;
+#[cfg(target_arch = "aarch64")]
+const NEON: u8 = 2;
 
 const SQRT_3: f32 = 1.732_050_8;
 
@@ -58,7 +78,11 @@ const DCT_MODULATION: [[f32; NUM_BANDS]; NUM_NON_ZERO_FILTERS] = [
 /// using and updating `state`.
 ///
 /// Direct port of C++ `FilterCore` in `three_band_filter_bank.cc`.
-fn filter_core(
+///
+/// # Safety
+/// The CPU has the instructions of kernel `K`.
+#[inline(always)]
+unsafe fn filter_core<const K: u8>(
     filter: &[f32; FILTER_SIZE],
     input: &[f32; SPLIT_BAND_SIZE],
     in_shift: usize,
@@ -109,20 +133,56 @@ fn filter_core(
 
     // Part 3: samples fully within input (hottest path — 144 of 160 iterations).
     // All 4 taps read from input at fixed offsets.
-    #[allow(clippy::needless_range_loop, reason = "index used in arithmetic")]
-    for k in (FILTER_SIZE * STRIDE)..SPLIT_BAND_SIZE {
-        let base = k - in_shift;
-        output[k] = f0.mul_add(
-            input[base],
-            f1.mul_add(
-                input[base - STRIDE],
-                f2.mul_add(input[base - 2 * STRIDE], f3 * input[base - 3 * STRIDE]),
-            ),
-        );
+    match K {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: the caller guarantees the CPU has AVX2 and FMA.
+        AVX2 => unsafe { avx2::filter_core_part_3(filter, input, in_shift, output) },
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: the caller guarantees the CPU has NEON.
+        NEON => unsafe { neon::filter_core_part_3(filter, input, in_shift, output) },
+        _ =>
+        {
+            #[allow(clippy::needless_range_loop, reason = "index used in arithmetic")]
+            for k in (FILTER_SIZE * STRIDE)..SPLIT_BAND_SIZE {
+                let base = k - in_shift;
+                output[k] = f0.mul_add(
+                    input[base],
+                    f1.mul_add(
+                        input[base - STRIDE],
+                        f2.mul_add(input[base - 2 * STRIDE], f3 * input[base - 3 * STRIDE]),
+                    ),
+                );
+            }
+        }
     }
 
     // Update state from end of input.
     state.copy_from_slice(&input[SPLIT_BAND_SIZE - MEMORY_SIZE..]);
+}
+
+/// `acc[n] += scale * x[n]`, the product rounded before the sum, as the C++ does.
+///
+/// # Safety
+/// The CPU has the instructions of kernel `K`.
+#[inline(always)]
+unsafe fn scaled_accumulate<const K: u8>(
+    acc: &mut [f32; SPLIT_BAND_SIZE],
+    scale: f32,
+    x: &[f32; SPLIT_BAND_SIZE],
+) {
+    match K {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: the caller guarantees the CPU has AVX2 and FMA.
+        AVX2 => unsafe { avx2::scaled_accumulate(acc, scale, x) },
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: the caller guarantees the CPU has NEON.
+        NEON => unsafe { neon::scaled_accumulate(acc, scale, x) },
+        _ => {
+            for (a, x) in acc.iter_mut().zip(x) {
+                *a += scale * x;
+            }
+        }
+    }
 }
 
 /// 3-band QMF filter bank for analysis and synthesis.
@@ -130,6 +190,8 @@ fn filter_core(
 pub struct ThreeBandFilterBank {
     state_analysis: [[f32; MEMORY_SIZE]; NUM_NON_ZERO_FILTERS],
     state_synthesis: [[f32; MEMORY_SIZE]; NUM_NON_ZERO_FILTERS],
+    // Vendored copy: the kernels to use
+    backend: SimdBackend,
 }
 
 impl Default for ThreeBandFilterBank {
@@ -140,14 +202,61 @@ impl Default for ThreeBandFilterBank {
 
 impl ThreeBandFilterBank {
     pub fn new() -> Self {
+        Self::with_backend(sonora_simd::detect_backend())
+    }
+
+    /// With the kernels of `backend`, which must be one the CPU has, see
+    /// [`sonora_simd::available_backends`]
+    pub(crate) fn with_backend(backend: SimdBackend) -> Self {
         Self {
             state_analysis: [[0.0; MEMORY_SIZE]; NUM_NON_ZERO_FILTERS],
             state_synthesis: [[0.0; MEMORY_SIZE]; NUM_NON_ZERO_FILTERS],
+            backend,
         }
     }
 
     /// Splits a 480-sample fullband frame into 3 × 160-sample sub-bands.
     pub fn analysis(
+        &mut self,
+        input: &[f32; FULL_BAND_SIZE],
+        output: &mut [[f32; SPLIT_BAND_SIZE]; NUM_BANDS],
+    ) {
+        match self.backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: detect_backend() only returns Avx2 after confirming avx2+fma.
+            SimdBackend::Avx2 => unsafe { avx2::analysis(self, input, output) },
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: NEON is always available on aarch64.
+            SimdBackend::Neon => unsafe { neon::analysis(self, input, output) },
+            // SAFETY: the scalar kernels need nothing of the CPU.
+            _ => unsafe { self.analysis_with::<SCALAR>(input, output) },
+        }
+    }
+
+    /// Merges 3 × 160-sample sub-bands into a 480-sample fullband frame.
+    pub fn synthesis(
+        &mut self,
+        input: &[[f32; SPLIT_BAND_SIZE]; NUM_BANDS],
+        output: &mut [f32; FULL_BAND_SIZE],
+    ) {
+        match self.backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            // SAFETY: detect_backend() only returns Avx2 after confirming avx2+fma.
+            SimdBackend::Avx2 => unsafe { avx2::synthesis(self, input, output) },
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: NEON is always available on aarch64.
+            SimdBackend::Neon => unsafe { neon::synthesis(self, input, output) },
+            // SAFETY: the scalar kernels need nothing of the CPU.
+            _ => unsafe { self.synthesis_with::<SCALAR>(input, output) },
+        }
+    }
+
+    /// [`Self::analysis`] with the kernels `K`
+    ///
+    /// # Safety
+    /// The CPU has the instructions of kernel `K`.
+    #[inline(always)]
+    unsafe fn analysis_with<const K: u8>(
         &mut self,
         input: &[f32; FULL_BAND_SIZE],
         output: &mut [[f32; SPLIT_BAND_SIZE]; NUM_BANDS],
@@ -184,27 +293,34 @@ impl ThreeBandFilterBank {
 
                 // Filter.
                 let mut out_subsampled = [0.0f32; SPLIT_BAND_SIZE];
-                filter_core(
-                    filter,
-                    &in_subsampled,
-                    in_shift,
-                    &mut out_subsampled,
-                    &mut self.state_analysis[filter_index],
-                );
+                // SAFETY: the caller guarantees the CPU has the instructions of K.
+                unsafe {
+                    filter_core::<K>(
+                        filter,
+                        &in_subsampled,
+                        in_shift,
+                        &mut out_subsampled,
+                        &mut self.state_analysis[filter_index],
+                    );
+                }
 
                 // Band-modulate and accumulate.
                 for band in 0..NUM_BANDS {
-                    let mod_val = dct_mod[band];
-                    for n in 0..SPLIT_BAND_SIZE {
-                        output[band][n] += mod_val * out_subsampled[n];
-                    }
+                    // SAFETY: as above.
+                    unsafe {
+                        scaled_accumulate::<K>(&mut output[band], dct_mod[band], &out_subsampled)
+                    };
                 }
             }
         }
     }
 
-    /// Merges 3 × 160-sample sub-bands into a 480-sample fullband frame.
-    pub fn synthesis(
+    /// [`Self::synthesis`] with the kernels `K`
+    ///
+    /// # Safety
+    /// The CPU has the instructions of kernel `K`.
+    #[inline(always)]
+    unsafe fn synthesis_with<const K: u8>(
         &mut self,
         input: &[[f32; SPLIT_BAND_SIZE]; NUM_BANDS],
         output: &mut [f32; FULL_BAND_SIZE],
@@ -232,21 +348,24 @@ impl ThreeBandFilterBank {
                 // Prepare filter input by modulating the banded input.
                 let mut in_subsampled = [0.0f32; SPLIT_BAND_SIZE];
                 for band in 0..NUM_BANDS {
-                    let mod_val = dct_mod[band];
-                    for n in 0..SPLIT_BAND_SIZE {
-                        in_subsampled[n] += mod_val * input[band][n];
-                    }
+                    // SAFETY: the caller guarantees the CPU has the instructions of K.
+                    unsafe {
+                        scaled_accumulate::<K>(&mut in_subsampled, dct_mod[band], &input[band])
+                    };
                 }
 
                 // Filter.
                 let mut out_subsampled = [0.0f32; SPLIT_BAND_SIZE];
-                filter_core(
-                    filter,
-                    &in_subsampled,
-                    in_shift,
-                    &mut out_subsampled,
-                    &mut self.state_synthesis[filter_index],
-                );
+                // SAFETY: as above.
+                unsafe {
+                    filter_core::<K>(
+                        filter,
+                        &in_subsampled,
+                        in_shift,
+                        &mut out_subsampled,
+                        &mut self.state_synthesis[filter_index],
+                    );
+                }
 
                 // Upsample.
                 let upsampling_scaling = SUB_SAMPLING as f32;
@@ -261,6 +380,8 @@ impl ThreeBandFilterBank {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
     use super::*;
 
     #[test]
@@ -332,6 +453,42 @@ mod tests {
             output_energy > input_energy * 0.05,
             "roundtrip should preserve most energy: input={input_energy}, output={output_energy}",
         );
+    }
+
+    // Vendored copy: the SIMD kernels against the scalar code
+    #[test]
+    fn every_backend_gives_the_scalar_output_to_the_bit() {
+        // Noise from loud to denormal, and steps, over enough frames to carry the state
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut frame = |n: usize| -> [f32; FULL_BAND_SIZE] {
+            array::from_fn(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let noise = (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0;
+                let level = [3e4, 1.0, 1e-3, 1e-40][n % 4];
+                if i % 97 == 0 { level } else { noise * level }
+            })
+        };
+        let frames: Vec<_> = (0..64).map(&mut frame).collect();
+
+        let run = |backend| {
+            let mut bank = ThreeBandFilterBank::with_backend(backend);
+            let mut out = Vec::new();
+            for input in &frames {
+                let mut bands = [[0.0f32; SPLIT_BAND_SIZE]; NUM_BANDS];
+                bank.analysis(input, &mut bands);
+                let mut merged = [0.0f32; FULL_BAND_SIZE];
+                bank.synthesis(&bands, &mut merged);
+                out.extend(bands.iter().flatten().chain(&merged).map(|v| v.to_bits()));
+            }
+            out
+        };
+
+        let scalar = run(SimdBackend::Scalar);
+        for backend in sonora_simd::available_backends() {
+            assert!(run(backend) == scalar, "{}", backend.name());
+        }
     }
 
     #[test]

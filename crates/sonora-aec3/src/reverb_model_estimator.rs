@@ -2,6 +2,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/reverb_model_estimator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::FFT_LENGTH_BY_2_PLUS_1;
 use crate::config::EchoCanceller3Config;
 use crate::reverb_decay_estimator::ReverbDecayEstimator;
@@ -13,6 +14,11 @@ pub(crate) struct ReverbModelEstimator {
     reverb_decay_estimators: Vec<ReverbDecayEstimator>,
     reverb_frequency_responses: Vec<ReverbFrequencyResponse>,
 }
+
+impl_clone_in_place!(ReverbModelEstimator {
+    reverb_decay_estimators,
+    reverb_frequency_responses
+});
 
 impl ReverbModelEstimator {
     pub(crate) fn new(config: &EchoCanceller3Config, num_capture_channels: usize) -> Self {

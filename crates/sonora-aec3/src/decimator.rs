@@ -3,6 +3,7 @@
 //! Ported from `modules/audio_processing/aec3/decimator.h/cc`.
 
 use crate::cascaded_biquad_filter::{BiQuadCoefficients, CascadedBiQuadFilter};
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::BLOCK_SIZE;
 
 // signal.ellip(6, 1, 40, 1800/8000, 'lowpass', output='sos')
@@ -41,6 +42,12 @@ pub(crate) struct Decimator {
     anti_aliasing_filter: CascadedBiQuadFilter,
     noise_reduction_filter: CascadedBiQuadFilter,
 }
+
+impl_clone_in_place!(Decimator {
+    down_sampling_factor,
+    anti_aliasing_filter,
+    noise_reduction_filter
+});
 
 impl Decimator {
     pub(crate) fn new(down_sampling_factor: usize) -> Self {

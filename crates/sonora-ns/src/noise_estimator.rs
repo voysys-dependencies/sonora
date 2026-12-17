@@ -65,6 +65,27 @@ impl NoiseEstimator {
         }
     }
 
+    /// See `NoiseSuppressor::set_level` (vendored copy)
+    ///
+    /// `white_noise_level` sums the observations of the start-up phase, each multiplied by
+    /// the over-subtraction factor: it is rescaled to the new factor, as if every
+    /// observation had been made under it, and so is the parametric spectrum made from it.
+    pub(crate) fn set_suppression_params(
+        &mut self,
+        suppression_params: &'static SuppressionParams,
+    ) {
+        let old_factor = self.suppression_params.over_subtraction_factor;
+        let new_factor = suppression_params.over_subtraction_factor;
+        if new_factor != old_factor {
+            self.white_noise_level = self.white_noise_level / old_factor * new_factor;
+            if self.pink_noise_exp == 0.0 {
+                // The white noise estimate is what `pre_update` puts there in this case
+                self.parametric_noise_spectrum.fill(self.white_noise_level);
+            }
+        }
+        self.suppression_params = suppression_params;
+    }
+
     /// Prepare the estimator for a new frame analysis.
     ///
     /// Copies the current noise spectrum to `prev_noise_spectrum`.
@@ -250,8 +271,57 @@ impl NoiseEstimator {
 
 #[cfg(test)]
 mod tests {
+    use std::array;
+
     use super::*;
     use crate::config::SuppressionLevel;
+
+    /// Vendored copy: a level change during start-up rescales what was accumulated under
+    /// the old over-subtraction factor, so that the estimate is the one the observations
+    /// give under the new factor.
+    #[test]
+    fn level_change_during_start_up_rescales_the_white_noise_level() {
+        let spectrum: [f32; FFT_SIZE_BY_2_PLUS_1] = array::from_fn(|i| (i + 1) as f32);
+        let sum: f32 = spectrum.iter().sum();
+        let low = SuppressionParams::for_level(SuppressionLevel::K6dB);
+        let very_high = SuppressionParams::for_level(SuppressionLevel::K21dB);
+
+        let mut changed = NoiseEstimator::new(low);
+        for frame in 0..25 {
+            changed.pre_update(frame, &spectrum, sum);
+        }
+        changed.set_suppression_params(very_high);
+        changed.pre_update(25, &spectrum, sum);
+
+        let mut made_at_new_level = NoiseEstimator::new(very_high);
+        for frame in 0..26 {
+            made_at_new_level.pre_update(frame, &spectrum, sum);
+        }
+
+        // 26 frames of 65 under 1.25: 2112.5 (without the rescaling 1706.25)
+        let expected = made_at_new_level.white_noise_level;
+        assert!((expected - 2112.5).abs() < 1e-3, "{expected}");
+        let relative = (changed.white_noise_level - expected).abs() / expected;
+        assert!(
+            relative < 1e-6,
+            "{} != {expected}",
+            changed.white_noise_level
+        );
+        for (a, b) in changed
+            .parametric_noise_spectrum()
+            .iter()
+            .zip(made_at_new_level.parametric_noise_spectrum())
+        {
+            assert!((a - b).abs() <= 1e-6 * b.abs(), "{a} != {b}");
+        }
+        for (a, b) in changed
+            .noise_spectrum()
+            .iter()
+            .zip(made_at_new_level.noise_spectrum())
+        {
+            assert!((a - b).abs() <= 1e-5 * b.abs().max(1.0), "{a} != {b}");
+        }
+    }
 
     fn default_estimator() -> NoiseEstimator {
         NoiseEstimator::new(SuppressionParams::for_level(SuppressionLevel::K12dB))

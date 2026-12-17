@@ -32,7 +32,7 @@ const INITIAL_TRANSPARENT_STATE_PROBABILITY: f32 = 0.2;
 
 /// Transparent mode detection — reduces echo suppression when there is
 /// no echo (e.g. headset scenarios).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum TransparentMode {
     /// Legacy counter-based transparent mode classifier.
     Legacy(LegacyTransparentMode),
@@ -83,7 +83,7 @@ impl TransparentMode {
 }
 
 /// Legacy counter-based transparent mode classifier.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct LegacyTransparentMode {
     linear_and_stable_echo_path: bool,
     capture_block_counter: usize,
@@ -207,7 +207,7 @@ impl LegacyTransparentMode {
 /// with hysteresis thresholds to avoid oscillation.
 ///
 /// Ported from `TransparentModeImpl` in C++ `transparent_mode.cc`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct HmmTransparentMode {
     transparency_activated: bool,
     prob_transparent_state: f32,

@@ -7,6 +7,7 @@
 //! Ported from `modules/audio_processing/aec3/adaptive_fir_filter.h/cc`.
 
 use crate::aec3_fft::Aec3Fft;
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{FFT_LENGTH, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, get_time_domain_length};
 use crate::fft_data::FftData;
 use crate::render_buffer::RenderBuffer;
@@ -165,6 +166,21 @@ pub(crate) struct AdaptiveFirFilter {
     h: Vec<Vec<FftData>>,
     partition_to_constrain: usize,
 }
+
+impl_clone_in_place!(AdaptiveFirFilter {
+    fft,
+    backend,
+    num_render_channels,
+    max_size_partitions,
+    size_change_duration_blocks,
+    one_by_size_change_duration_blocks,
+    current_size_partitions,
+    target_size_partitions,
+    old_target_size_partitions,
+    size_change_counter,
+    h,
+    partition_to_constrain
+});
 
 impl AdaptiveFirFilter {
     pub(crate) fn new(

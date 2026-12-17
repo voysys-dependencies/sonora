@@ -3,6 +3,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/matched_filter_lag_aggregator.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{BLOCK_SIZE_LOG2, MATCHED_FILTER_WINDOW_SIZE_SUB_BLOCKS};
 use crate::config::{Delay, DelaySelectionThresholds};
 use crate::delay_estimate::{DelayEstimate, DelayEstimateQuality};
@@ -31,6 +32,13 @@ struct HighestPeakAggregator {
     histogram_data_index: usize,
     candidate: i32,
 }
+
+impl_clone_in_place!(HighestPeakAggregator {
+    histogram,
+    histogram_data,
+    histogram_data_index,
+    candidate
+});
 
 impl HighestPeakAggregator {
     fn new(max_filter_lag: usize) -> Self {
@@ -91,6 +99,15 @@ struct PreEchoLagAggregator {
     pre_echo_candidate: i32,
     number_updates: i32,
 }
+
+impl_clone_in_place!(PreEchoLagAggregator {
+    block_size_log2,
+    histogram_data,
+    histogram,
+    histogram_data_index,
+    pre_echo_candidate,
+    number_updates
+});
 
 impl PreEchoLagAggregator {
     fn new(max_filter_lag: usize, down_sampling_factor: usize) -> Self {
@@ -184,6 +201,14 @@ pub(crate) struct MatchedFilterLagAggregator {
     highest_peak_aggregator: HighestPeakAggregator,
     pre_echo_lag_aggregator: Option<PreEchoLagAggregator>,
 }
+
+impl_clone_in_place!(MatchedFilterLagAggregator {
+    significant_candidate_found,
+    thresholds,
+    headroom,
+    highest_peak_aggregator,
+    pre_echo_lag_aggregator
+});
 
 impl MatchedFilterLagAggregator {
     pub(crate) fn new(max_filter_lag: usize, delay_config: &Delay) -> Self {

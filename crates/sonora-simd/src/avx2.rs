@@ -5,6 +5,8 @@ use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+use crate::{Biquad, fallback};
+
 /// AVX2+FMA dot product: processes 8 floats at a time with FMA.
 ///
 /// # Safety
@@ -523,4 +525,14 @@ unsafe fn horizontal_sum(v: __m256) -> f32 {
     let shuf = _mm_shuffle_ps(sum64, sum64, 1);
     let result = _mm_add_ss(sum64, shuf);
     _mm_cvtss_f32(result)
+}
+
+/// Vendored copy: [`fallback::biquad_cascade`] built with FMA, each `mul_add` one
+/// `vfmadd` where the x86-64 baseline build calls `fmaf`.
+///
+/// # Safety
+/// Caller must ensure AVX2 and FMA are available.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn biquad_cascade(sections: &mut [Biquad], y: &mut [f32]) {
+    fallback::biquad_cascade(sections, y);
 }

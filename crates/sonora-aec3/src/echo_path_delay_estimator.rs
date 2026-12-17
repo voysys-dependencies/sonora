@@ -8,6 +8,7 @@
 use crate::alignment_mixer::AlignmentMixer;
 use crate::block::Block;
 use crate::clockdrift_detector::{ClockdriftDetector, ClockdriftLevel};
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::{
     BLOCK_SIZE, MATCHED_FILTER_ALIGNMENT_SHIFT_SIZE_SUB_BLOCKS,
     MATCHED_FILTER_WINDOW_SIZE_SUB_BLOCKS, NUM_BLOCKS_PER_SECOND,
@@ -33,6 +34,18 @@ pub(crate) struct EchoPathDelayEstimator {
     consistent_estimate_counter: usize,
     clockdrift_detector: ClockdriftDetector,
 }
+
+impl_clone_in_place!(EchoPathDelayEstimator {
+    down_sampling_factor,
+    sub_block_size,
+    capture_mixer,
+    capture_decimator,
+    matched_filter,
+    matched_filter_lag_aggregator,
+    old_aggregated_lag,
+    consistent_estimate_counter,
+    clockdrift_detector
+});
 
 impl EchoPathDelayEstimator {
     pub(crate) fn new(

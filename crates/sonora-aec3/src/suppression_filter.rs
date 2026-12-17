@@ -3,6 +3,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/suppression_filter.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use std::mem::swap;
 
 use crate::aec3_fft::Aec3Fft;
@@ -155,6 +156,14 @@ pub(crate) struct SuppressionFilter {
     vector_math: VectorMath,
     e_output_old: Vec<Vec<[f32; FFT_LENGTH_BY_2]>>,
 }
+
+impl_clone_in_place!(SuppressionFilter {
+    sample_rate_hz,
+    num_capture_channels,
+    fft,
+    vector_math,
+    e_output_old
+});
 
 impl SuppressionFilter {
     pub(crate) fn new(sample_rate_hz: usize, num_capture_channels: usize) -> Self {

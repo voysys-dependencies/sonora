@@ -77,6 +77,21 @@ impl ConfigSelector {
         self.use_multichannel = multichannel_content && self.multichannel_config.is_some();
     }
 
+    /// The configuration that [`Self::active_config`] returns after
+    /// `update(multichannel_content)` (vendored copy, for the block processors that
+    /// `EchoCanceller3` makes ahead).
+    pub(crate) fn config_for(&self, multichannel_content: bool) -> &EchoCanceller3Config {
+        match &self.multichannel_config {
+            Some(multichannel_config) if multichannel_content => multichannel_config,
+            _ => &self.config,
+        }
+    }
+
+    /// Whether the multichannel configuration is in use (vendored copy)
+    pub(crate) fn is_multichannel(&self) -> bool {
+        self.use_multichannel
+    }
+
     /// Returns the currently active configuration.
     pub(crate) fn active_config(&self) -> &EchoCanceller3Config {
         if self.use_multichannel {

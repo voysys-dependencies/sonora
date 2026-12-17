@@ -6,6 +6,7 @@
 //!
 //! Ported from `modules/audio_processing/aec3/matched_filter.h/cc`.
 
+use crate::clone_in_place::impl_clone_in_place;
 use crate::common::BLOCK_SIZE;
 use crate::downsampled_render_buffer::DownsampledRenderBuffer;
 use sonora_simd::SimdBackend;
@@ -370,6 +371,25 @@ pub(crate) struct MatchedFilter {
     detect_pre_echo: bool,
     number_pre_echo_updates: i32,
 }
+
+impl_clone_in_place!(MatchedFilter {
+    backend,
+    sub_block_size,
+    filter_intra_lag_shift,
+    filters,
+    accumulated_error,
+    instantaneous_accumulated_error,
+    scratch_memory,
+    reported_lag_estimate,
+    winner_lag,
+    last_detected_best_lag_filter,
+    excitation_limit,
+    smoothing_fast,
+    smoothing_slow,
+    matching_filter_threshold,
+    detect_pre_echo,
+    number_pre_echo_updates
+});
 
 impl MatchedFilter {
     #[allow(
